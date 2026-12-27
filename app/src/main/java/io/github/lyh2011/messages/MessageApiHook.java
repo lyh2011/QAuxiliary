@@ -11,9 +11,6 @@ import android.content.SharedPreferences;
 import android.os.PersistableBundle;
 import android.view.View;
 import android.widget.Button;
-import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import cc.hicore.QApp.QAppUtils;
@@ -26,7 +23,6 @@ import io.github.qauxv.hook.CommonConfigFunctionHook;
 import io.github.qauxv.util.SyncUtils;
 import io.github.qauxv.util.Toasts;
 import java.io.IOException;
-import java.util.Set;
 import kotlin.Unit;
 import kotlin.jvm.functions.Function3;
 import kotlinx.coroutines.flow.MutableStateFlow;
@@ -36,6 +32,8 @@ import kotlinx.coroutines.flow.StateFlowKt;
 @UiItemAgentEntry
 public final class MessageApiHook extends CommonConfigFunctionHook {
     public static final MessageApiHook INSTANCE = new MessageApiHook();
+    // Do not promote a credential issued for a list of chats to account-wide access.
+    private static final String ALL_CHATS_KEY = "all_chats_secret";
     private final MutableStateFlow<String> state = StateFlowKt.MutableStateFlow("未开启");
     private LocalMessageServer server;
 
@@ -56,13 +54,13 @@ public final class MessageApiHook extends CommonConfigFunctionHook {
     @Override
     public boolean isEnabled() {
         // Debug "enable all hooks" must never grant access to history.
-        return isAvailable() && config().contains("secret");
+        return isAvailable() && config().contains(ALL_CHATS_KEY);
     }
 
     @Override
     public synchronized void setEnabled(boolean enabled) {
         if (!enabled) {
-            config().edit().remove("secret").apply();
+            config().edit().clear().apply();
             stopServer();
             state.setValue("未开启");
         }
@@ -91,9 +89,8 @@ public final class MessageApiHook extends CommonConfigFunctionHook {
         SharedPreferences prefs = config();
         String owner = prefs.getString("owner", "");
         try {
-            Set<String> chats = MessageApi.parseChats(prefs.getString("chats", ""));
-            MessageApi api = new MessageApi(new QqMessageBackend(owner), owner, chats);
-            server = new LocalMessageServer(LocalMessageServer.PORT, prefs.getString("secret", ""), api);
+            MessageApi api = new MessageApi(new QqMessageBackend(owner), owner);
+            server = new LocalMessageServer(LocalMessageServer.PORT, prefs.getString(ALL_CHATS_KEY, ""), api);
             state.setValue("监听中");
         } catch (IOException | RuntimeException | LinkageError e) {
             state.setValue("启动失败");
@@ -101,10 +98,10 @@ public final class MessageApiHook extends CommonConfigFunctionHook {
         }
     }
 
-    private synchronized void grant(String owner, Set<String> chats) {
+    private synchronized void grant(String owner) {
         stopServer();
-        config().edit().putString("owner", owner).putString("chats", android.text.TextUtils.join("\n", chats))
-                .putString("secret", RequestAuth.generateKey()).apply();
+        config().edit().clear().putString("owner", owner)
+                .putString(ALL_CHATS_KEY, RequestAuth.generateKey()).apply();
         state.setValue("正在启动");
         SyncUtils.async(this::startServer);
     }
@@ -117,7 +114,7 @@ public final class MessageApiHook extends CommonConfigFunctionHook {
 
     @Override
     public String getDescription() {
-        return "仅允许本机应用凭密钥读取指定好友和群聊的消息";
+        return "本机凭密钥可只读访问当前账号的全部私聊和群聊";
     }
 
     @Override
@@ -150,36 +147,23 @@ public final class MessageApiHook extends CommonConfigFunctionHook {
         String account = QqMessageBackend.currentAccount();
         boolean own = account != null && account.equals(prefs.getString("owner", ""));
         boolean enabled = isEnabled();
-        LinearLayout content = new LinearLayout(activity);
-        content.setOrientation(LinearLayout.VERTICAL);
-        int padding = Math.round(22 * activity.getResources().getDisplayMetrics().density);
-        content.setPadding(padding, 0, padding, 0);
-        EditText chats = new EditText(activity);
-        chats.setHint("private:12345678\ngroup:87654321");
-        chats.setMinLines(2);
-        chats.setMaxLines(6);
-        chats.setSaveEnabled(false);
-        if (own) {
-            chats.setText(prefs.getString("chats", ""));
+        String warning = enabled && !own ? "其他账号已授权，重新授权将撤销旧密钥。\n" : "";
+        if (prefs.contains("secret")) {
+            warning = "旧版密钥已停用。请重新开启并复制新密钥。\n";
         }
-        content.addView(chats);
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity)
+                .setTitle(getName())
+                .setMessage(warning + "127.0.0.1:" + LocalMessageServer.PORT + " · 只读\n\n"
+                        + "持有密钥的本机应用可以读取当前账号全部私聊和群聊的历史消息，包括以后新增的会话。请只授权可信工具。\n\n"
+                        + "开启后随 QQ 启动，切换账号后暂停访问。关闭或重新授权会撤销旧密钥。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton(enabled ? "重新授权并换密钥" : "开启全部会话", null);
         if (enabled && own) {
             Button copy = new Button(activity);
             copy.setText("复制访问密钥");
             copy.setOnClickListener(v -> copySecret(activity));
-            content.addView(copy);
+            builder.setView(copy);
         }
-        ScrollView scroll = new ScrollView(activity);
-        scroll.addView(content);
-        String warning = enabled && !own ? "其他账号已授权，当前账号无法读取。重新授权将撤销旧密钥。\n" : "";
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity)
-                .setTitle(getName())
-                .setMessage(warning + "127.0.0.1:" + LocalMessageServer.PORT + " · 只读\n"
-                        + "每行填写 private:好友QQ号 或 group:群号。持有密钥的本机应用可以读取这些会话的历史消息，请勿分享密钥。"
-                        + "开启后随 QQ 启动，关闭或重新授权会撤销旧密钥。")
-                .setView(scroll)
-                .setNegativeButton("取消", null)
-                .setPositiveButton(enabled ? "重新授权并换密钥" : "开启", null);
         if (enabled) {
             builder.setNeutralButton("关闭并撤销", (dialog, which) -> setEnabled(false));
         }
@@ -189,12 +173,7 @@ public final class MessageApiHook extends CommonConfigFunctionHook {
                 Toasts.error(activity, "请登录后重新打开设置");
                 return;
             }
-            try {
-                grant(account, MessageApi.parseChats(chats.getText().toString()));
-            } catch (IllegalArgumentException invalid) {
-                chats.setError("请至少填写一条会话，例如 group:12345678");
-                return;
-            }
+            grant(account);
             dialog.dismiss();
             new AlertDialog.Builder(activity).setTitle("已生成新密钥")
                     .setMessage("仅复制给你信任的本地工具。请及时清除剪贴板，注意跨设备剪贴板同步。")
@@ -205,7 +184,7 @@ public final class MessageApiHook extends CommonConfigFunctionHook {
 
     private static void copySecret(Activity activity) {
         SharedPreferences prefs = config();
-        String secret = prefs.getString("secret", null);
+        String secret = prefs.getString(ALL_CHATS_KEY, null);
         if (secret == null || !prefs.getString("owner", "").equals(QqMessageBackend.currentAccount())) {
             Toasts.error(activity, "当前账号未授权");
             return;

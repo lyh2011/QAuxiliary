@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.Socket;
 import java.util.Collections;
+import java.util.Map;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -25,13 +26,17 @@ public class LocalMessageServerTest {
             return "10001";
         }
 
+        public Map<String, Long> recentChats() {
+            return Collections.emptyMap();
+        }
+
         public MessageApi.History open(String chat) {
             return (anchor, count) -> {
                 reads++;
                 return Collections.singletonList(new MessageApi.Message(13, 7, 9, new JSONObject().put("text", "你好")));
             };
         }
-    }, "10001", MessageApi.parseChats("private:10002"));
+    }, "10001");
 
     private String authorization(String nonce, long time) throws Exception {
         String mac = auth.sign("GET\n" + TARGET + "\n" + time + "\n" + nonce, new byte[0]);
