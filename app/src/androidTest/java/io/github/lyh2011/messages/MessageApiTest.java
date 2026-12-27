@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
@@ -22,6 +23,14 @@ public class MessageApiTest {
         @Override
         public String account() {
             return account;
+        }
+
+        @Override
+        public Map<String, Long> recentChats() {
+            if (switchAccount) {
+                account = "10002";
+            }
+            return Collections.singletonMap("group:12345", Long.MIN_VALUE);
         }
 
         @Override
@@ -42,7 +51,7 @@ public class MessageApiTest {
                 return batch;
             };
         }
-    }, account, MessageApi.parseChats("private:10002\ngroup:12345"));
+    }, account);
 
     private void fails(String target, int status, String error) throws Exception {
         try {
@@ -84,9 +93,25 @@ public class MessageApiTest {
     }
 
     @Test
-    public void scopeAndAccountAreCheckedBeforeAndAfterQuery() throws Exception {
-        assertEquals(2, api.get("/v1/chats").getJSONArray("chats").length());
-        fails("/v1/messages?chat=private:12345", 403, "chat_not_allowed");
+    public void allChatsAreAddressableIndependentlyOfRecentList() throws Exception {
+        JSONObject snapshot = api.get("/v1/chats");
+        assertEquals("all", snapshot.getString("scope"));
+        assertEquals(1, snapshot.getJSONArray("chats").length());
+        assertEquals(Long.toString(Long.MIN_VALUE), snapshot.getJSONObject("heads").getString("group:12345"));
+        assertEquals(0, calls);
+        for (String chat : Arrays.asList("private:12345", "group:99999", "private:u_0123456789abcdefghij_-")) {
+            assertEquals(chat, api.get("/v1/messages?chat=" + chat + "&nth=1").getString("chat"));
+        }
+    }
+
+    @Test
+    public void accountIsCheckedAfterDiscovery() throws Exception {
+        switchAccount = true;
+        fails("/v1/chats", 403, "account_unavailable");
+    }
+
+    @Test
+    public void accountIsCheckedBeforeAndAfterQuery() throws Exception {
         assertEquals(0, calls);
         switchAccount = true;
         fails(QUERY + "&nth=1", 403, "account_unavailable");
@@ -102,6 +127,9 @@ public class MessageApiTest {
         for (String suffix : Arrays.asList("&nth=2&limit=5", "&after=4&nth=2", "&limit=1&limit=1", "&foo=x", "&chat=private:10002")) {
             fails(QUERY + suffix, 400, "bad_query");
         }
+        for (String chat : Arrays.asList("channel:12345", "group:0", "private:*", "private:12345%26", "group:u_0123456789abcdefghij_-")) {
+            fails("/v1/messages?chat=" + chat, 400, "invalid_chat");
+        }
         fails(QUERY + "&after=0", 400, "bad_cursor");
         assertEquals(0, calls);
     }
@@ -113,6 +141,10 @@ public class MessageApiTest {
                 return "10001";
             }
 
+            public Map<String, Long> recentChats() {
+                return Collections.emptyMap();
+            }
+
             public MessageApi.History open(String chat) {
                 return (id, count) -> {
                     if ("private:10002".equals(chat)) {
@@ -121,7 +153,7 @@ public class MessageApiTest {
                     return Collections.singletonList(new MessageApi.Message(Long.MIN_VALUE, 10, 1, new JSONObject()));
                 };
             }
-        }, account, MessageApi.parseChats("private:10002,group:12345"));
+        }, account);
         assertTrue(small.get("/v1/messages?chat=private%3A10002").isNull("cursor"));
         assertEquals(1, small.get(QUERY).getJSONArray("messages").length());
         assertEquals(0, small.get(QUERY + "&after=" + Long.MIN_VALUE).getJSONArray("messages").length());

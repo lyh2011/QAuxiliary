@@ -16,6 +16,7 @@ import io.github.qauxv.bridge.ntapi.MsgServiceHelper;
 import io.github.qauxv.bridge.ntapi.RelationNTUinAndUidApi;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import mqq.app.AppRuntime;
@@ -53,15 +54,30 @@ final class QqMessageBackend implements MessageApi.Backend {
         return result != null && result.startsWith("u_") ? result : null;
     }
 
-    @Override
-    public MessageApi.History open(String chat) throws Exception {
+    private AppRuntime requireRuntime() throws MessageApi.Failure {
         AppRuntime runtime = AppRuntimeHelper.getAppRuntime();
         if (runtime == null || !runtime.isLogin() || !owner.equals(runtime.getAccount())) {
             throw new MessageApi.Failure(403, "account_unavailable");
         }
+        return runtime;
+    }
+
+    @Override
+    public Map<String, Long> recentChats() throws Exception {
+        AppRuntime runtime = requireRuntime();
+        Map<String, Long> result = QqRecentChats.read(runtime);
+        if (runtime != requireRuntime()) {
+            throw new MessageApi.Failure(403, "account_unavailable");
+        }
+        return result;
+    }
+
+    @Override
+    public MessageApi.History open(String chat) throws Exception {
+        AppRuntime runtime = requireRuntime();
         boolean group = chat.startsWith("group:");
         String uin = chat.substring(chat.indexOf(':') + 1);
-        String peer = group ? uin : uid(uin);
+        String peer = group || uin.startsWith("u_") ? uin : uid(uin);
         if (peer == null) {
             throw new MessageApi.Failure(404, "peer_unavailable");
         }

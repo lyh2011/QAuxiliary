@@ -8,10 +8,10 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -20,8 +20,11 @@ final class MessageApi {
     private static final int MAX_SCAN = 500;
     private static final int PAGE_SIZE = 20;
 
+    private static final Pattern CHAT = Pattern.compile("(?:(?:private|group):[1-9][0-9]{4,11}|private:u_[A-Za-z0-9_-]{22})");
+
     interface Backend {
         String account();
+        Map<String, Long> recentChats() throws Exception;
         History open(String chat) throws Exception;
     }
 
@@ -52,29 +55,31 @@ final class MessageApi {
 
     private final Backend backend;
     private final String owner;
-    private final Set<String> chats;
 
-    MessageApi(Backend backend, String owner, Set<String> chats) {
-        if (!owner.matches("[1-9][0-9]{4,11}") || chats.isEmpty()) {
+    MessageApi(Backend backend, String owner) {
+        if (!owner.matches("[1-9][0-9]{4,11}")) {
             throw new IllegalArgumentException();
         }
         this.backend = backend;
         this.owner = owner;
-        this.chats = new LinkedHashSet<>(chats);
     }
 
-    static Set<String> parseChats(String input) {
-        Set<String> result = new LinkedHashSet<>();
-        for (String chat : input.trim().split("[,，\\s]+")) {
-            if (!chat.matches("(private|group):[1-9][0-9]{4,11}")) {
-                throw new IllegalArgumentException();
-            }
-            result.add(chat);
+    static boolean isChat(String chat) {
+        return CHAT.matcher(chat).matches();
+    }
+
+    // Discovery is only a snapshot. An older conversation can still be addressed directly.
+    private JSONObject snapshot() throws Exception {
+        long capturedAt = System.currentTimeMillis() / 1000;
+        Map<String, Long> recent = backend.recentChats();
+        requireOwner();
+        JSONObject heads = new JSONObject();
+        for (Map.Entry<String, Long> entry : recent.entrySet()) {
+            long id = entry.getValue();
+            heads.put(entry.getKey(), id == 0 ? JSONObject.NULL : Long.toString(id));
         }
-        if (result.isEmpty()) {
-            throw new IllegalArgumentException();
-        }
-        return result;
+        return new JSONObject().put("scope", "all").put("chats", new JSONArray(recent.keySet()))
+                .put("heads", heads).put("captured_at", capturedAt);
     }
 
     private void requireOwner() throws Failure {
@@ -86,7 +91,7 @@ final class MessageApi {
     JSONObject get(String target) throws Exception {
         requireOwner();
         if (target.equals("/v1/chats")) {
-            return new JSONObject().put("chats", new JSONArray(chats));
+            return snapshot();
         }
         if (!target.startsWith("/v1/messages?")) {
             throw new Failure(404, "unknown_endpoint");
@@ -107,8 +112,8 @@ final class MessageApi {
         }
         // Only the colon can need percent encoding in this closed query grammar.
         chat = chat.replace("%3A", ":").replace("%3a", ":");
-        if (!chats.contains(chat)) {
-            throw new Failure(403, "chat_not_allowed");
+        if (!isChat(chat)) {
+            throw new Failure(400, "invalid_chat");
         }
         String count = nth != null ? nth : limit != null ? limit : "20";
         if (!count.matches("[1-9][0-9]?|100")) {
